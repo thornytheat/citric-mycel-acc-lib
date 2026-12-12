@@ -10,7 +10,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from citric_mycel_acc.broth_capture import GrowthWindow
-from citric_mycel_acc.ferment_store import OptimisticLockConflict
+from citric_mycel_acc.ferment_store import BatchPayloadConflict, OptimisticLockConflict
 from citric_mycel_acc.pipeline import CitricAlignmentPipeline
 
 MAX_BODY_BYTES = 4 * 1024 * 1024
@@ -168,11 +168,25 @@ class CitricRequestHandler(BaseHTTPRequestHandler):
                 expected_rev=expected_rev,
                 verify_invariance=verify_inv,
             )
+        except BatchPayloadConflict as exc:
+            self._send_json(
+                HTTPStatus.CONFLICT,
+                {
+                    "error": str(exc),
+                    "error_type": "BATCH_PAYLOAD_CONFLICT",
+                    "batch_id": exc.batch_id,
+                    "stored_fingerprint": exc.stored_fingerprint,
+                    "incoming_fingerprint": exc.incoming_fingerprint,
+                    "remediation": "resubmit under a new batch_id to supplement or amend; original records are unchanged",
+                },
+            )
+            return
         except OptimisticLockConflict as exc:
             self._send_json(
                 HTTPStatus.CONFLICT,
                 {
                     "error": str(exc),
+                    "error_type": "OPTIMISTIC_LOCK_CONFLICT",
                     "expected_rev": exc.expected_rev,
                     "actual_rev": exc.actual_rev,
                 },

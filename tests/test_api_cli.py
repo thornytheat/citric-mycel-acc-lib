@@ -111,6 +111,47 @@ class TestApiCli(unittest.TestCase):
         self.assertEqual(ret["status"], "RETRACTED")
         self.assertEqual(ret["checkpoint"]["optimistic_rev"], 2)
 
+    def test_same_batch_id_changed_payload_returns_conflict_receipt(self) -> None:
+        samples = generate_synthetic_broth(num_samples=8, seed=55)
+        status, _ = _http_json(
+            f"{self._base}/citric/broth/align",
+            method="POST",
+            body={"batch_id": "idem-batch", "formula_version": "citric-f2026.1", "samples": samples},
+        )
+        self.assertEqual(status, 200)
+
+        # Exact replay is idempotent.
+        replay_status, replay = _http_json(
+            f"{self._base}/citric/broth/align",
+            method="POST",
+            body={"batch_id": "idem-batch", "formula_version": "citric-f2026.1", "samples": samples},
+        )
+        self.assertEqual(replay_status, 200)
+        self.assertTrue(replay["replayed"])
+
+        # Same batch_id, altered payload -> 409 conflict receipt, original untouched.
+        tampered = [dict(rec) for rec in samples]
+        tampered[0]["residual_sugar_g_l"] = float(tampered[0]["residual_sugar_g_l"]) + 5.0
+        conflict_status, err = _http_json(
+            f"{self._base}/citric/broth/align",
+            method="POST",
+            body={"batch_id": "idem-batch", "formula_version": "citric-f2026.1", "samples": tampered},
+        )
+        self.assertEqual(conflict_status, 409)
+        self.assertEqual(err["error_type"], "BATCH_PAYLOAD_CONFLICT")
+        self.assertEqual(err["batch_id"], "idem-batch")
+        self.assertNotEqual(err["stored_fingerprint"], err["incoming_fingerprint"])
+
+        # A new batch_id carrying the same tank/sequence rows is accepted and not double weighted.
+        dup_status, dup = _http_json(
+            f"{self._base}/citric/broth/align",
+            method="POST",
+            body={"batch_id": "idem-batch-supplement", "formula_version": "citric-f2026.1", "samples": samples},
+        )
+        self.assertEqual(dup_status, 200)
+        self.assertEqual(dup["dedup"]["inserted_observations"], 0)
+        self.assertEqual(dup["dedup"]["duplicate_observations"], dup["receipt"]["valid_count"])
+
     def test_rules_update_endpoint_and_bad_request(self) -> None:
         status, updated = _http_json(
             f"{self._base}/citric/rules",

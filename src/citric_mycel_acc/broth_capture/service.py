@@ -9,6 +9,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 from citric_mycel_acc.broth_capture.contracts import (
     BrothSample,
+    CanonicalObservation,
     CaptureReport,
     GrowthWindow,
     MaskedBrothSlot,
@@ -18,6 +19,60 @@ from citric_mycel_acc.broth_capture.contracts import (
 
 def _is_finite_number(value: float | None) -> bool:
     return value is not None and math.isfinite(value)
+
+
+def observation_content_digest(sample: BrothSample) -> str:
+    """Stable SHA-256 digest of the full observation payload (identity key + features + target + weight)."""
+    vals = tuple("" if v is None else (f"{v:.12g}" if math.isfinite(v) else str(v)) for v in sample.feature_values())
+    y = sample.dry_biomass_g_l
+    target = "" if y is None else (f"{y:.12g}" if math.isfinite(y) else str(y))
+    payload = {
+        "tank_id": sample.tank_id,
+        "harvest_ts": sample.harvest_ts,
+        "sample_seq": sample.sample_seq,
+        "formula_version": sample.formula_version,
+        "is_padding": bool(sample.is_padding),
+        "weight": f"{float(sample.sample_weight):.12g}" if math.isfinite(sample.sample_weight) else str(sample.sample_weight),
+        "y": target,
+        "x": list(vals),
+        "extras": {str(k): (f"{float(v):.12g}" if math.isfinite(float(v)) else str(v)) for k, v in sorted(sample.extras.items())},
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def deduplicate_valid_slots(
+    slots: Sequence[MaskedBrothSlot],
+) -> tuple[tuple[CanonicalObservation, ...], int]:
+    """Collapse valid slots sharing a canonical key.
+
+    Order-independent adjudication: identical payloads collapse into one observation
+    (counting the suppressed duplicates); conflicting payloads for the same canonical
+    key resolve deterministically to the record with the lexicographically largest
+    content digest, so out-of-order and re-split submissions converge on one winner.
+    """
+    winners: dict[tuple[str, int, int], CanonicalObservation] = {}
+    duplicate_collapsed = 0
+    for slot in slots:
+        if not slot.is_valid:
+            continue
+        digest = observation_content_digest(slot.sample)
+        key = slot.canonical_key
+        incumbent = winners.get(key)
+        if incumbent is None:
+            winners[key] = CanonicalObservation(slot=slot, content_digest=digest, duplicate_count=1)
+            continue
+        duplicate_collapsed += 1
+        if digest > incumbent.content_digest:
+            winners[key] = CanonicalObservation(slot=slot, content_digest=digest, duplicate_count=incumbent.duplicate_count + 1)
+        else:
+            winners[key] = CanonicalObservation(
+                slot=incumbent.slot, content_digest=incumbent.content_digest,
+                duplicate_count=incumbent.duplicate_count + 1,
+            )
+    ordered = tuple(winners[key] for key in sorted(winners))
+    return ordered, duplicate_collapsed
 
 
 def _canonical_tie_key(sample: BrothSample) -> tuple[Any, ...]:
@@ -80,6 +135,7 @@ class BrothCaptureService:
                 masked_count += 1
                 dropped_reasons[slot.mask_reason] = dropped_reasons.get(slot.mask_reason, 0) + 1
 
+        canonical_observations, duplicate_collapsed = deduplicate_valid_slots(slots)
         return CaptureReport(
             total_received=len(samples),
             in_window_count=len(in_window),
@@ -88,6 +144,8 @@ class BrothCaptureService:
             masked_count=masked_count,
             dropped_reasons=dropped_reasons,
             slots=tuple(slots),
+            duplicate_collapsed_count=duplicate_collapsed,
+            canonical_observations=canonical_observations,
         )
 
     def make_padding_slot(self, formula_version: str, seq_index: int) -> MaskedBrothSlot:
@@ -149,3 +207,26 @@ class BrothCaptureService:
             ],
         }
         return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+    def compute_canonical_batch_fingerprint(
+        self,
+        observations: Sequence[CanonicalObservation],
+        formula_version: str,
+    ) -> str:
+        """Batch content fingerprint over deduplicated canonical observations.
+
+        Invariant to duplicate rows and submission order, so an exact retry of the
+        same batch yields the same fingerprint even when records arrive re-split or
+        shuffled across micro-batches.
+        """
+        ordered = sorted(observations, key=lambda obs: obs.canonical_key)
+        payload = {
+            "formula_version": formula_version,
+            "observations": [
+                {"key": list(obs.canonical_key), "digest": obs.content_digest}
+                for obs in ordered
+            ],
+        }
+        return hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()

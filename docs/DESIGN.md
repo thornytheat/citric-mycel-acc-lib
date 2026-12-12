@@ -28,7 +28,7 @@ broth_capture
 - `aerator_agg`：依赖 `broth_capture.contracts` 与 `sugar_rescale.contracts`。每个分片先按规范键确定性排序，再使用 `decimal.localcontext(prec=50)` 锚点平移二阶矩归约：先选定分片锚点向量，累计平移后的一阶加权偏移、二阶中心交叉矩阵及目标交叉项；分片合并时利用二阶矩平移恒等式统一对齐至规范锚点，从而在 `1e9 + delta` 大偏移量下仍满足结合律与交换律。
 - `spores_guard`：依赖 `broth_capture.contracts` 与 `sugar_rescale.contracts`，加载 `config/aeration_limits.json` 规则集。区分三类裁决：超出物理上限或传感器硬故障直接拦截（权重归零）；染菌组合特征（低 pH + 低溶氧 + 残糖滞留）或溶氧探头异常尖峰施加降权；满足高糖补料且溶氧与搅拌功率匹配的高菌丝密度长尾样本保留其有效权重并标记 `TAIL_PRESERVED`。
 - `biomass_step`：依赖 `sugar_rescale.contracts` 与 `aerator_agg.contracts`。实现配方代次锁定的加权岭回归微批梯度累积器。每次微批只累加有效掩码样本的加权梯度分子和有效权重分母，提交步进时按总有效权重精确归一化并叠加 L2 正则项与全局 L2 范数裁剪。一旦检测到 `formula_version` 变更，立即强制清零累积缓冲与动量向量并记录换版隔离事件。
-- `ferment_store`：依赖 `biomass_step.contracts` 与 `spores_guard.contracts`。封装 SQLite WAL 存储（`journal_mode=WAL`、`synchronous=NORMAL`、`foreign_keys=ON`），提供配方版本注册、批次指纹幂等去重、带 `optimistic_rev` 的检查点乐观锁更新，以及分片账本记录与迟到罐次撤回回滚。
+- `ferment_store`：依赖 `biomass_step.contracts` 与 `spores_guard.contracts`。封装 SQLite WAL 存储（`journal_mode=WAL`、`synchronous=NORMAL`、`foreign_keys=ON`），提供配方版本注册、以 `batch_id` 为幂等键的批次回执（同号异载荷 `BatchPayloadConflict` 拒绝且不毁原记录、同号同载荷零副作用重放）、权威观测台账 `observation_ledger` 按规范键去重与确定性内容指纹 last-writer-wins 更正、append-only 稳定罐分片版本（更正/撤回只追加修订）、带 `optimistic_rev` 的检查点乐观锁更新，以及迟到罐次撤回后从权威观测全集重建分片与模型状态。所有裁定在单条 `BEGIN IMMEDIATE` 事务内完成，去重路径 O(N)、额外内存 O(权威键数)。
 - `yield_reconcile`：依赖上游公开契约，完成批前/批后干重残差指标统计、五态切分等价对拍（单条、微批、合批、乱序、多塔分片）以及 `O(N)` 吞吐、P95 延迟与 `tracemalloc` 内存峰值基准。
 
 ## 3. 顶层编排与运行时接口

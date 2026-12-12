@@ -8,7 +8,11 @@ import unittest
 
 from citric_mycel_acc.aerator_agg import AeratorAggService
 from citric_mycel_acc.biomass_step import BiomassModelState
-from citric_mycel_acc.ferment_store import FermentStoreService, OptimisticLockConflict
+from citric_mycel_acc.ferment_store import (
+    BatchPayloadConflict,
+    FermentStoreService,
+    OptimisticLockConflict,
+)
 from citric_mycel_acc.spores_guard import GuardSummary
 from citric_mycel_acc.sugar_rescale import ScaledBrothSample
 
@@ -71,9 +75,10 @@ class TestFermentStore(unittest.TestCase):
             self.assertFalse(r1.replayed)
             self.assertEqual(c1.optimistic_rev, 1)
 
-            # Replaying same fingerprint must return existing checkpoint without incrementing rev
+            # Replaying the SAME batch_id with the SAME fingerprint must return the existing
+            # checkpoint without incrementing rev, even with a stale expected_rev.
             r_dup, c_dup = store.commit_batch_checkpoint(
-                batch_id="b1-retry",
+                batch_id="b1",
                 batch_fingerprint="fp-batch-1",
                 model_state=state1,
                 shards=[sh1],
@@ -82,6 +87,20 @@ class TestFermentStore(unittest.TestCase):
             )
             self.assertTrue(r_dup.replayed)
             self.assertEqual(c_dup.optimistic_rev, 1)
+            self.assertEqual(store.current_rev(), 1)
+
+            # Same batch_id with a DIFFERENT fingerprint must be rejected and mutate nothing.
+            with self.assertRaises(BatchPayloadConflict) as ctx:
+                store.commit_batch_checkpoint(
+                    batch_id="b1",
+                    batch_fingerprint="fp-tampered",
+                    model_state=state1,
+                    shards=[sh1],
+                    guard_summary=_dummy_guard(),
+                )
+            self.assertEqual(ctx.exception.batch_id, "b1")
+            self.assertEqual(ctx.exception.stored_fingerprint, "fp-batch-1")
+            self.assertEqual(ctx.exception.incoming_fingerprint, "fp-tampered")
             self.assertEqual(store.current_rev(), 1)
 
             # New batch with stale expected_rev=0 must raise OptimisticLockConflict

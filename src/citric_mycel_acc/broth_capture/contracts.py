@@ -117,6 +117,19 @@ class MicroBatchSlice:
 
 
 @dataclass(frozen=True)
+class CanonicalObservation:
+    """Deduplicated valid observation keyed by the canonical tank/sequence identity."""
+
+    slot: MaskedBrothSlot
+    content_digest: str
+    duplicate_count: int = 1
+
+    @property
+    def canonical_key(self) -> tuple[str, int, int]:
+        return self.slot.canonical_key
+
+
+@dataclass(frozen=True)
 class CaptureReport:
     """Summary of growth-window trimming and slot masking over an ingested batch."""
 
@@ -127,3 +140,5 @@ class CaptureReport:
     masked_count: int
     dropped_reasons: dict[str, int]
     slots: tuple[MaskedBrothSlot, ...]
+    duplicate_collapsed_count: int = 0
+    canonical_observations: tuple[CanonicalObservation, ...] = ()
